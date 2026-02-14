@@ -1,0 +1,45 @@
+---
+description: Core project context — football analytics pipeline for quantifying player impact
+alwaysApply: true
+---
+
+# Footy Player Impact — Project Context
+
+## What This Project Is
+A football analytics pipeline that quantifies player impact beyond traditional stats by adjusting for opponent strength (Elo ratings) and on/off pitch differentials, producing a composite Impact Score.
+
+## Tech Stack
+- **Language:** Python 3.12
+- **Database:** Supabase (PostgreSQL) — fallback is raw Postgres in Docker
+- **Backend API:** Flask (single gateway — frontend NEVER talks to DB directly)
+- **Frontend:** TBD (likely JS framework, not Streamlit)
+- **Containerization:** Docker + docker-compose
+- **Cloud:** Azure (Container Apps, ACR) — future phase
+- **Testing:** pytest
+
+## Architecture
+```
+Frontend → Flask API → Supabase (Postgres)
+ETL Scripts → Supabase (Postgres)
+```
+Flask is the ONLY backend. All data access goes through Flask. The frontend never queries the database directly.
+
+## Data Sources
+- **Match data:** FotMob API (unofficial, under evaluation) — player-match level stats
+- **Opponent strength:** Club Elo API — team Elo ratings
+- **Scope:** Premier League 2025-26 first, then top 5 leagues, then historical seasons
+
+## Key Formulas
+- **Elo-adjusted:** `AdjustedStat = RawStat * (1 + (OpponentElo - AvgElo) / ScaleFactor)`
+- **On/Off:** team goal differential per 90 when player on vs off pitch
+- **Composite:** `ImpactScore = w1 * AdjustedValue + w2 * OnOffImpact`
+
+## Project Structure
+```
+src/etl/          — scrapers, transformers, loaders
+src/analytics/    — metric calculations (Elo adjustment, on/off, composite)
+src/api/          — Flask application (routes, services, models)
+src/utils/        — shared helpers
+tests/            — mirrors src/ structure
+data/raw/         — local scraper cache (gitignored)
+```

@@ -1,0 +1,34 @@
+---
+description: Python coding standards for the project
+globs: "**/*.py"
+alwaysApply: false
+---
+
+# Python Standards
+
+## General
+- Python 3.12 — use modern syntax (match statements, type unions with `|`, etc.)
+- Type hints on all function signatures
+- Docstrings on all public functions (Google style)
+- Keep functions focused — if over 30 lines, consider splitting
+
+## Naming
+- `snake_case` for functions, variables, modules
+- `PascalCase` for classes
+- `UPPER_SNAKE_CASE` for constants
+- Descriptive names: `fetch_match_stats()` not `get_data()`
+
+## Error Handling
+- Never use bare `except:` — always catch specific exceptions
+- Log errors with context before re-raising
+- Use custom exception classes for domain-specific errors
+
+## Testing
+- pytest for all tests
+- Tests mirror src/: `src/etl/scrapers/fotmob.py` -> `tests/test_etl/test_scrapers/test_fotmob.py`
+- Use fixtures for DB connections and test data
+- Test all public functions
+
+## Dependencies
+- Pin versions in requirements.txt
+- Document why non-obvious dependencies are needed
