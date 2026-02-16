@@ -5,3 +5,5 @@ matplotlib
 seaborn
 flask
 requests
+dotenv
+psycopg2
