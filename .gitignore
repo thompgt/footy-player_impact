@@ -1,7 +1,12 @@
+# Environment
 *.env
+.venv/
 
-#virtual environments
-*/.venv 
-
-#pycache
+# Python
 __pycache__/
+
+# Data cache
+data/raw/
+
+# macOS
+.DS_Store
