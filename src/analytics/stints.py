@@ -52,7 +52,11 @@ EventType = Literal["substitution", "red_card", "goal"]
 REGULATION_MINUTES = 90.0
 """Nominal full-time. The real match end is extended if events run past it."""
 
-_MINUTE_PATTERN = re.compile(r"^\s*(\d+)\s*(?:\+\s*(\d+))?\s*'?\s*$")
+# The trailing mark varies by provider. FBref emits a Unicode right single
+# quotation mark (U+2019), as in "23’" and "90+1’", not an ASCII apostrophe -
+# matching only "'" silently drops every event and yields one stint per match.
+_MINUTE_MARKS = "'’ʼ´`"
+_MINUTE_PATTERN = re.compile(rf"^\s*(\d+)\s*(?:\+\s*(\d+))?\s*[{_MINUTE_MARKS}]?\s*$")
 
 
 class StintReconstructionError(ValueError):

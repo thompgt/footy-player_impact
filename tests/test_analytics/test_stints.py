@@ -71,6 +71,10 @@ def goal(minute, team):
         ("67", 67.0),
         ("45+2", 47.0),  # stoppage folds into the preceding period
         ("90+3'", 93.0),
+        # FBref uses a Unicode right single quote, not an ASCII apostrophe.
+        ("23’", 23.0),
+        ("90+1’", 91.0),
+        ("45+2 ’", 47.0),
         (" 12 ", 12.0),
         (67, 67.0),
         (67.5, 67.5),
