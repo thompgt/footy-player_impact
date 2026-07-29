@@ -5,158 +5,168 @@
 > Tasks are person-agnostic. Assign initials (e.g. `[GK]`, `[TM]`) once work is divided.
 > Check off tasks as you go. Each phase builds on the previous one.
 
+> **Plan revised.** The headline metric is now **RAPM on stint-level xG**, the data
+> source is **FBref**, and the near-term product is a **published dataset** rather than
+> an API + frontend. See the Decisions Log at the bottom for what changed and why.
+> Deferred work is preserved below under "Deferred".
+
 ---
 
-## Phase 0: Foundation & Setup
-_Get the project skeleton in place and validate key technical decisions._
+## Phase 0: Foundation & Setup ✅ complete
+_Project skeleton, tooling, and validated database access._
 
-- [ ] Set up project directory structure (`src/`, `tests/`, `data/raw/`, `docs/`, etc.)
-- [ ] Update `.gitignore` for project needs (`data/raw/`, `.env`, `__pycache__/`, `.venv/`, etc.)
-- [ ] Set up Python virtual environment (venv) and pin dependency versions in `requirements.txt`
+- [x] Set up project directory structure (`src/`, `tests/`, `scripts/`, `docs/`)
+- [x] `.gitignore` covering `data/`, `dist/`, `.env`, `__pycache__/`, `.venv/` at any depth
+- [x] Python venv (3.13) with dependencies **pinned** in `pyproject.toml`
+      — replaces the unpinned `requirements.txt`, which also named the wrong
+      `dotenv` package and omitted the only dependency actually in use
+- [x] Create `.env.example` with required variable names (no secrets)
+- [x] `src/utils/db.py` — context-managed Postgres access, no import-time side
+      effects. Fixes the `dbname` vs `database` env-var bug in the old
+      `src/etl/loaders/database.py`, which silently connected to the wrong database
+- [x] `src/utils/paths.py` — canonical pipeline paths, so output no longer depends
+      on the current working directory
+- [x] `scripts/check_db.py` connectivity smoke test
+- [x] ruff (Google docstrings + type hints enforced) and pytest configured
+- [x] GitHub Actions CI: `ruff check`, `ruff format --check`, `pytest`
+- [x] README rewritten to describe what is actually true
 - [ ] Confirm database choice with teammate (Supabase vs raw Postgres in Docker)
-- [ ] Set up Supabase project (or local Postgres) and store credentials in `.env`
-- [ ] Create `.env.example` with required environment variable names (no secrets)
-- [ ] Agree on Git branching strategy with teammate (e.g. feature branches off `main`)
+- [ ] Agree on Git branching strategy with teammate (feature branches off `main`)
 
 ### Learning Spikes
-- [ ] **Supabase spike:** On your own branch, connect Python to Supabase and do basic CRUD — insert a player, query it back, update, delete. Get comfortable with the connection.
-- [ ] **FotMob spike:** Evaluate the FotMob API — what endpoints exist, what data comes back, how far back it goes, rate limits. Document findings in `docs/data-sources.md`.
-- [ ] **Club Elo spike:** Fetch PL team Elo ratings, understand the data format, check coverage for top 5 leagues.
+- [x] **Supabase spike:** connection working; `elo` table exists and is queryable
+- [x] **Data source spike:** FotMob and Understat evaluated and rejected — see
+      Decisions Log. Understat has no lineup data, which rules it out entirely
+- [ ] **Club Elo spike:** confirm coverage and date granularity of the loaded `elo`
+      table; document findings in `docs/data-sources.md`
 
 ---
 
-## Phase 1: Data Core (ETL)
-_Build the pipeline that fetches, cleans, and stores match data._
+## Phase 1: FBref Fetch Layer
+_Cache-first, throttled fetching of everything stint reconstruction needs._
 
-### Schema
-- [ ] Design database schema for the **full vision** — on/off analysis, Elo adjustment, player profiles, H2H baselines, composite scores. Tables may be empty initially but the structure should support all planned features.
-- [ ] Deploy schema to Supabase (or local Postgres)
+- [ ] **Decide fetch mechanism** — R `worldfootballR` vs Python `soccerdata`. Same
+      source (FBref) either way; R is not currently installed on the dev machine
+- [ ] Fetch per league-season: match list, **lineups** (starting XI + minutes),
+      **match summary events** (subs, cards, goals with minute), **per-shot data**
+      (xG + minute), advanced per-player match stats
+- [ ] Cache-first: skip any match already present in `data/raw/`; re-runs are cheap
+- [ ] Throttle (~3s/request) with backoff — FBref rate-limits aggressively and will block
+- [ ] Write one parquet per (endpoint, league, season) into `data/raw/`
+- [ ] Never delete `data/raw/` — it is the reproducibility anchor
+- [ ] Backfill Premier League 2017-18 → current season
+- [ ] Document endpoints, fields and gotchas in `docs/data-sources.md`
+
+---
+
+## Phase 2: Staging & Warehouse
+_Raw parquet → typed staging → DuckDB star schema._
+
+- [ ] Polars readers per raw endpoint: typed, deduplicated staging parquet
+- [ ] **Identity resolution:** stable `player_id` / `team_id` from FBref URL slugs,
+      **not** display names — names are inconsistent across endpoints and seasons
+- [ ] `player_alias` table for name variants (needed for the Elo join)
+- [ ] DuckDB schema: `dim_player`, `dim_team`, `dim_match`, `fact_player_match`,
+      `fact_shot`, `fact_match_event`, `ref_elo`
+- [ ] Idempotent loaders — re-running does not duplicate rows
 - [ ] Document schema decisions in `docs/schema.md`
-
-### Scrapers
-- [ ] Write FotMob scraper: fetch player-match stats for PL 2025-26
-- [ ] Write Club Elo fetcher: fetch current team Elo ratings
-- [ ] Add rate limiting / politeness to scrapers (don't hammer APIs)
-- [ ] Save raw responses to `data/raw/` as local dev cache
-
-### Transformers
-- [ ] Build transformer: clean raw data, normalize column names and types
-- [ ] Handle player/team name discrepancies between FotMob and Club Elo (fuzzy matching)
-- [ ] Handle missing data: fallback Elo for smaller clubs, missing stats
-
-### Loaders
-- [ ] Build loader: push transformed data to database
-- [ ] Make loader idempotent (re-running doesn't create duplicates)
-
-### Validation
-- [ ] Write tests for scrapers, transformers, and loaders
-- [ ] Run full ETL pipeline end-to-end
-- [ ] Spot-check: pick 5 known matches and verify DB data against FotMob manually
+- [ ] Spot-check 5 known matches against FBref manually
 
 ---
 
-## Phase 2: Analytics Engine
-_Implement the analytics in implementation order. All features share the same interfaces — later features slot into the existing architecture._
+## Phase 3: Stint Reconstruction ⭐ the core
+_Intervals during which the set of 22 on-pitch players is constant._
 
-### Raw On/Off Team Stats (1st)
-- [ ] Implement on/off split logic: "ON" = started, "OFF" = did not start
-- [ ] Calculate team-level metrics per match: PPG, W/D/L, team xG/90, team goals/90, team passes/90, possession %, team xGA/90, team goals against/90
-- [ ] Aggregate on/off stats per player across matches
-- [ ] Compute differentials (ON minus OFF) for each metric
-- [ ] Add configurable minimum "off" game threshold (user parameter)
-- [ ] Segment results by position group
-- [ ] Write tests for on/off calculations
-
-### Elo-Adjusted On/Off (2nd)
-- [ ] Implement Elo-adjustment formula: `AdjustedStat = RawStat * (1 + (OpponentElo - AvgElo) / ScaleFactor)`
-- [ ] Apply Elo adjustment to all on/off team metrics
-- [ ] Determine appropriate `ScaleFactor` value through analysis
-- [ ] Produce both raw and Elo-adjusted on/off side by side
-- [ ] Write tests for Elo adjustment
-
-### Player Profile — Individual Stats (3rd)
-- [ ] Aggregate individual player stats: goals/90, assists/90, xG/90, xA/90, key passes, etc.
-- [ ] Apply Elo adjustment to individual stats
-- [ ] Write tests for player profile calculations
-
-### Composite Impact Score (4th)
-- [ ] Implement composite formula: `ImpactScore = w1 * AdjustedOnOffDifferential + w2 * AdjustedIndividualMetrics`
-- [ ] Determine weights (`w1`, `w2`) — start with equal weights, refine through back-testing
-- [ ] Back-test: validate scores against known standout/underperforming players
-- [ ] Write tests for composite score
-
-### H2H Baseline Adjustment (5th — requires multi-season data from Phase 6)
-- [ ] Build H2H historical record per team-pair
-- [ ] Calculate expected result baseline per match
-- [ ] Measure deviation of actual results (with/without player) from H2H baseline
-- [ ] Integrate into on/off analysis
-- [ ] Write tests for H2H adjustment
-
-### Player Comparison (6th)
-- [ ] Implement side-by-side comparison for 2+ players on any metric
-- [ ] Filter by position, league, season
-- [ ] Write tests for comparison logic
-
-### Validation & Refinement
-- [ ] Build mini Elo calculator and compare results to Club Elo
-- [ ] End-to-end validation: pick 5-10 well-known players and sanity-check all analytics outputs
+- [ ] `src/analytics/stints.py`: boundaries at kickoff, each substitution, each red
+      card, full time
+- [ ] Handle unused subs, injury-time subs, <3 subs, red cards, 5-sub era (2020+)
+- [ ] `fact_stint`: stint_id, match_id, start/end minute, duration, on-pitch player
+      sets, score state, red-card imbalance
+- [ ] `fact_stint_xg`: assign each shot's xG to its stint by minute
+- [ ] **Fixture tests** on 4–5 real matches, including one red card and one 5-sub match
+- [ ] **Minutes reconciliation:** derived per-player minutes match FBref's reported
+      minutes for >99% of player-matches, within 1 minute. Investigate every outlier
+- [ ] **Shot accounting:** `sum(fact_stint_xg.xg) == sum(fact_shot.xg)` per match, exactly
 
 ---
 
-## Phase 3: Flask API
-_Serve the calculated metrics through a RESTful API._
+## Phase 4: Club Elo Join
 
-- [ ] Set up Flask application structure (app factory pattern)
-- [ ] Implement database connection layer (Flask → Supabase/Postgres via SQLAlchemy or psycopg2)
-- [ ] `GET /api/v1/players` — searchable/filterable player list
-- [ ] `GET /api/v1/players/{id}/impact` — on/off analysis + composite score (raw and Elo-adjusted)
-- [ ] `GET /api/v1/players/{id}/profile` — individual player stats (Elo-adjusted)
-- [ ] `GET /api/v1/players/compare` — side-by-side player comparison
-- [ ] `GET /api/v1/teams/{name}/players` — team roster with impact scores
-- [ ] `GET /api/v1/matches/{id}/stats` — match-level player statistics
-- [ ] Input validation and meaningful error responses (400, 404, 500)
-- [ ] Add response caching (Flask-Caching or similar)
-- [ ] Write tests for all endpoints
-- [ ] API documentation (Swagger/OpenAPI or at minimum a `docs/api.md`)
+- [ ] Join `elo` to each match by team + match date (rating as of that date)
+- [ ] Fuzzy-match club names against `dim_team`, with a hand-maintained override map
+      for the stubborn cases (`Wolves` / `Wolverhampton Wanderers`, etc.)
+- [ ] Fall back to league average with an explicit `elo_imputed` flag — never silently
+- [ ] Tests for the matcher, including the known-difficult names
 
 ---
 
-## Phase 4: DevOps & Deployment
-_Containerize and deploy to the cloud._
+## Phase 5: RAPM Engine ⭐ the metric
 
-- [ ] Write `Dockerfile` (multi-stage build, Python 3.12)
-- [ ] Write `docker-compose.yml` for local development (Flask + Postgres if not using Supabase)
-- [ ] Set up GitHub Actions CI: lint + test on every push/PR
-- [ ] Set up Azure Container Registry (ACR)
-- [ ] Deploy to Azure Container Apps (or App Service)
-- [ ] Set up CD pipeline: merge to `main` → build → deploy
-- [ ] Configure environment variables for production
-- [ ] Set up Azure budget alerts to control costs
-
----
-
-## Phase 5: Frontend
-_Build the user-facing interface. Tech stack TBD (likely JS framework)._
-
-- [ ] Decide on frontend technology
-- [ ] Basic layout: navigation, search bar, footer
-- [ ] Player search/browse page
-- [ ] Player detail page: impact score, stat breakdown, match history
-- [ ] Team view: roster with sortable impact scores
-- [ ] Responsive design (mobile-friendly)
-- [ ] Connect to Flask API
+- [ ] Sparse design matrix over stints: one offensive and one defensive coefficient
+      per player (`+1` attacking side, `-1` defending side)
+- [ ] Controls: home advantage, opponent Elo differential, **score state** (teams
+      leading concede more xG — omitting this biases players on strong teams),
+      red-card imbalance
+- [ ] Response: xG difference per stint, scaled per-96; rows weighted by stint duration
+- [ ] Ridge fit (`scipy.sparse` + `sklearn.linear_model.Ridge`)
+- [ ] Choose λ by cross-validation **grouped by match** — never by stint, or stints
+      from the same match leak across folds
+- [ ] 90% credible intervals via match-level bootstrap (resample matches, refit)
+- [ ] `reliability` field driven by minutes and stint count
+- [ ] Tests: recover planted coefficients from synthetic data; coefficients shrink
+      toward zero as λ grows; a player present in every stint is unidentifiable and
+      handled gracefully
 
 ---
 
-## Phase 6: Scale & Expand
-_Grow the dataset and refine the product._
+## Phase 6: Descriptive On/Off Layer
+_Interpretable splits, published alongside RAPM._
 
-- [ ] Expand ETL to remaining top 5 leagues (La Liga, Bundesliga, Serie A, Ligue 1)
-- [ ] Add historical seasons (work backwards from 2025-26)
-- [ ] Performance optimization: DB indexes, query caching, pagination
-- [ ] Data refresh automation (scheduled ETL runs — cron or Azure Functions)
-- [ ] Monitoring and logging in production
-- [ ] Revisit Impact Score formula based on expanded data
+- [ ] On/off split: "ON" = started, "OFF" = did not start
+- [ ] Team-level metrics per match: PPG, W/D/L, team xG/90, goals/90, passes/90,
+      possession %, xGA/90, goals against/90
+- [ ] Aggregate per player; compute ON − OFF differentials
+- [ ] Configurable minimum "off" game threshold
+- [ ] Segment by position group
+- [ ] Elo adjustment `RawStat × (1 + (OpponentElo − AvgElo) / ScaleFactor)` as a
+      **descriptive view**, with `ScaleFactor` **fitted from data** (regress observed
+      team xG on opponent Elo) rather than guessed
+- [ ] Tests for on/off and the Elo adjustment
+
+---
+
+## Phase 7: Validation & Publication
+
+- [ ] **Retrodictive test:** train on seasons ≤ N, predict season N+1 team xG-difference
+      from lineups actually fielded. Compare RAPM against raw on/off differential,
+      minutes-weighted box score, and team-strength-only. Report out-of-sample RMSE
+- [ ] If RAPM does **not** beat raw on/off, publish that result honestly — it is
+      informative either way
+- [ ] `dist/player_impact_ENG1_{season}.parquet` + `.csv`, one row per player-season
+- [ ] `docs/data-dictionary.md` — every column, units, how to read it
+- [ ] `docs/methodology.md` — model, controls, and known limitations (xG-based RAPM
+      under-credits goalkeepers and set-piece specialists)
+- [ ] Charts: impact leaderboard with credible-interval bars, offensive-vs-defensive
+      scatter, minutes-vs-uncertainty
+- [ ] Eyeball check: if the top of the leaderboard isn't substantially players a fan
+      would recognise as elite, the model is wrong — investigate before publishing
+
+---
+
+## Deferred
+_Not abandoned; out of scope until the dataset is published and validated._
+
+- **Serving layer:** FastAPI (superseding Flask), endpoints for player list, impact,
+  profile, comparison, team roster, match stats
+- **Frontend:** player search, detail pages, team views, comparison
+- **DevOps:** Dockerfile, docker-compose, Azure Container Registry / Container Apps, CD
+- **Scale:** remaining top-5 leagues, automated refreshes, monitoring
+- **H2H baseline** (MASTER_PLAN §3.3): expected result from historical head-to-head
+  record, then measure deviation with/without the player
+- **Player comparison:** falls out of the published dataset almost for free
+- **Composite Impact Score** (MASTER_PLAN §3.5): **dropped.** RAPM supersedes it. A
+  hand-weighted blend of a principled estimate and a noisy one is strictly worse than
+  the principled estimate alone
 
 ---
 
@@ -164,15 +174,21 @@ _Grow the dataset and refine the product._
 
 | Decision | Status | Notes |
 |----------|--------|-------|
-| Database: Supabase | Pending teammate confirmation | Fallback: Postgres in Docker. Code is the same either way. |
-| Backend: Flask (single gateway) | Confirmed | Frontend talks only to Flask, never to DB directly. |
-| Data source: FotMob | Needs evaluation spike | Unofficial API — assess reliability before committing. |
-| Data source: Club Elo | Confirmed | Simple API, good coverage. |
-| Starting scope: PL 2025-26 | Confirmed | One league, one season, then expand. |
-| Frontend tech | TBD | Likely JS framework. Decision deferred to Phase 5. |
-| Python env: venv | Tentative | May revisit. |
-| On/Off definition | Confirmed | "ON" = started. "OFF" = did not start. No grey zone for now. |
-| On/Off metrics are team-level | Confirmed | All metrics measure team performance with/without the player, not individual stats. |
-| Position groups | TBD | Will be determined by data source. Not standard 4, not super granular. |
-| No v1/v2 approach | Confirmed | Architect for final vision, implement incrementally. No throwaway prototypes. |
-| H2H baseline | Confirmed (design now) | Needs multi-season data. Schema and interfaces designed to accommodate it from day one. |
+| Headline metric: **RAPM on stint-level xG** | **Confirmed (revised)** | Replaces the hand-weighted composite. Raw on/off has ~3–6 OFF matches per starter (noise) and cannot separate a player from teammates. Ridge shrinkage + simultaneous fit fixes both. |
+| Data source: **FBref** | **Confirmed (revised)** | Only free source with all three of starting XI, timestamped subs, and per-shot xG with minute — exactly what stint reconstruction needs. |
+| Data source: FotMob | **Rejected** | Unofficial, no contract, breaks without notice. Never had code written against it despite being the documented source. |
+| Data source: Understat | **Rejected** | **No lineup data at all** — cannot support an on/off or stint-based metric. The `understat` branch spike is superseded. |
+| Data source: Club Elo | Confirmed | Already loaded into the Supabase `elo` table. |
+| Analytical engine: **DuckDB** | **Confirmed (revised)** | Single file, no server, fast, ideal for a reproducible data product. Supabase retained for the `elo` table and as an optional serving mirror later. |
+| Transform library: **Polars** | **Confirmed (revised)** | Predictable types and faster on the join-heavy work here. |
+| Near-term product: **published dataset** | **Confirmed (revised)** | Data product first. API and frontend deferred until the metric is validated. |
+| Backend: Flask | **Deferred** | When a serving layer is built, prefer FastAPI. |
+| Starting scope: **PL 2017-18 → current** | **Confirmed (revised)** | Was PL 2025-26 only. Multi-season is a requirement: RAPM needs volume to stabilise and validation compares consecutive seasons. |
+| Python version: **3.13** | Confirmed | Docs previously said 3.12; the venv has always been 3.13. |
+| Database: Supabase | Pending teammate confirmation | Now a much smaller role — reference data only. |
+| Frontend tech | TBD | Deferred with the rest of the serving layer. |
+| On/Off definition | Confirmed | "ON" = started. "OFF" = did not start. Retained as a descriptive layer. |
+| On/Off metrics are team-level | Confirmed | Measure team performance with/without the player. |
+| Position groups | TBD | Determined by FBref's position field. |
+| No v1/v2 approach | Confirmed | Architect for final vision, implement incrementally. |
+| H2H baseline | Confirmed (design now) | Needs multi-season data, which the revised scope now provides. |

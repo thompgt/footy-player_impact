@@ -1,133 +1,161 @@
 # Footy Player Impact
 
-A football analytics pipeline that quantifies player impact beyond traditional statistics by adjusting for opponent strength and measuring on/off pitch differentials.
+Quantifying football player impact beyond the box score — by estimating each player's
+effect on their team's expected-goal difference while controlling for who else was on
+the pitch, who the opponent was, and the state of the game.
+
+The headline metric is **RAPM** (ridge-regularised adjusted plus-minus) computed on
+**stint-level xG**. Descriptive on/off splits are published alongside it.
+
+> **Status:** early development. The foundation (tooling, config, database access) is in
+> place; the data pipeline and analytics are being built. See [TODO.md](TODO.md) for
+> exactly what is and is not done. Nothing here produces numbers yet.
 
 ## The Problem
 
-Traditional football stats fail to account for context. A goal scored against Manchester City holds the same weight as one scored against a newly promoted side. This project addresses that by:
+Traditional football stats fail to account for context. A goal against Manchester City
+counts the same as one against a newly promoted side.
 
-- **Adjusting stats for opponent strength** using Elo ratings
-- **Measuring on/off impact** — how the team performs with vs without a player
-- **Producing a composite Impact Score** that combines both dimensions
+The obvious fix — comparing team results when a player starts versus when they don't —
+has two problems that make raw on/off numbers unreliable:
+
+1. **Tiny samples.** A regular starter misses ~3–6 league matches a season. Differentials
+   built on that are mostly noise.
+2. **Teammate confounding.** A player never appears alone. On/off credits them for the
+   ten teammates who happened to share the pitch.
+
+RAPM addresses both: it regresses stint-level xG difference on *every* player
+simultaneously, so teammates are controlled for, and applies ridge shrinkage so
+low-minute players are pulled toward average instead of topping the leaderboard on noise.
+
+## Approach
+
+**Stints** are intervals of a match during which the set of 22 on-pitch players is
+constant — bounded by kickoff, each substitution, each red card, and full time. Every
+shot's xG is assigned to the stint containing its minute.
+
+RAPM then fits, over all stints:
+
+```
+xG_difference_per_96  ~  Σ (offensive & defensive player coefficients)
+                       + home advantage
+                       + opponent Elo differential
+                       + score state
+                       + red-card imbalance
+```
+
+as a duration-weighted sparse ridge regression. Each player gets an offensive and a
+defensive coefficient in xG per 96 minutes, with credible intervals from a match-level
+bootstrap and a reliability flag driven by minutes played.
+
+Full detail — including known limitations — will live in `docs/methodology.md`.
 
 ## Tech Stack
 
 | Component | Technology |
 |-----------|------------|
-| Language | Python 3.12 |
-| Database | Supabase (PostgreSQL) |
-| Backend API | Flask |
-| Frontend | TBD |
-| Containerization | Docker |
-| Cloud | Azure (future) |
-| Testing | pytest |
+| Language | Python 3.13 |
+| Transform | Polars |
+| Analytical warehouse | DuckDB (single file, no server) |
+| Modelling | NumPy / SciPy sparse / scikit-learn |
+| Reference DB | Supabase (PostgreSQL) — hosts the `elo` table only |
+| Data fetch | FBref (mechanism under decision — see TODO.md) |
+| Testing / lint | pytest, ruff |
+
+**Not in scope for now:** Flask/FastAPI service, frontend, Docker, Azure. This is a data
+product first — a reproducible pipeline and a published, documented dataset. A serving
+layer can be built on top later.
 
 ## Data Sources
 
 | Source | Purpose |
 |--------|---------|
-| [FotMob](https://www.fotmob.com/) | Player-match level statistics (goals, assists, xG, xA, etc.) |
-| [Club Elo](http://clubelo.com/) | Team Elo ratings for opponent strength adjustment |
+| [FBref](https://fbref.com/) | Lineups, timestamped match events (subs, cards, goals), per-shot xG with minute, per-player match stats |
+| [Club Elo](http://clubelo.com/) | Team Elo ratings for opponent-strength control |
+
+FBref is used because it is the only free source providing all three of starting XI,
+timestamped substitutions, and per-shot xG with minutes — which is exactly what stint
+reconstruction requires. FotMob (unofficial) and Understat were evaluated and dropped;
+Understat in particular has no lineup data at all. See the Decisions Log in
+[TODO.md](TODO.md).
 
 ## Scope
 
-Starting with the **Premier League 2025-26** season, then expanding to:
-- Top 5 European leagues (PL, La Liga, Bundesliga, Serie A, Ligue 1)
-- Historical seasons
+**Premier League, 2017-18 through the current season.** Multiple seasons are a
+requirement, not a nice-to-have: RAPM needs volume to stabilise, and the out-of-sample
+validation compares consecutive seasons. Expansion to the rest of the top-5 leagues
+comes after the metric is validated.
 
 ## Architecture
 
 ```
-Frontend  →  Flask API  →  Supabase (PostgreSQL)
-ETL Scripts  →  Supabase (PostgreSQL)
+FBref fetch  ──▶  data/raw/*.parquet       (immutable, cached, gitignored)
+                       │
+                       ▼
+Staging (Polars) ─▶  data/staging/*.parquet  (typed, deduped, IDs resolved)
+                       │
+                       ▼
+Warehouse ────────▶  data/warehouse.duckdb   (star schema + stint tables)
+                       │
+                       ▼
+Analytics ────────▶  RAPM engine + descriptive on/off
+                       │
+                       ▼
+Published ────────▶  dist/player_impact_*.parquet | .csv + data dictionary
 ```
 
-Flask serves as the single backend gateway. The frontend communicates exclusively with Flask endpoints — never directly with the database.
-
-## Analytics
-
-### Team On/Off Analysis (Core Feature)
-Measures **team-level performance** when a player starts vs when they don't. "ON" = player in starting XI. "OFF" = player not in starting XI.
-
-| Metric | What it measures |
-|--------|-----------------|
-| PPG | Points earned with/without the player |
-| W/D/L record | Full outcome distribution |
-| Team xG/90 | Chance creation quality |
-| Team goals/90 | Actual goal output |
-| Team passes/90 | Ball circulation and buildup |
-| Team possession % | Game control |
-| Team xGA/90 | Defensive vulnerability |
-| Team goals against/90 | Actual goals conceded |
-
-Each metric is shown as: ON value, OFF value, and the **differential**.
-
-### Elo-Adjusted On/Off
-Same metrics, weighted by opponent strength to control for fixture difficulty:
-```
-AdjustedStat = RawStat × (1 + (OpponentElo - AvgElo) / ScaleFactor)
-```
-
-### Player Profile
-Individual stats (goals/90, assists/90, xG/90, xA/90, etc.) shown alongside on/off data to explain *how* a player creates their team-level impact. Also Elo-adjusted.
-
-### Composite Impact Score
-A single number summarizing a player's overall impact:
-```
-ImpactScore = w1 × AdjustedOnOffDifferential + w2 × AdjustedIndividualMetrics
-```
-
-### H2H Baseline (Future — Multi-Season)
-Compares actual results with/without a player against the team's historical head-to-head record with that opponent.
-
-### Player Comparison
-Side-by-side comparison of players on any metric, filterable by position, league, and season.
+Supabase sits to the side as the home of the `elo` reference table, read during the
+staging step.
 
 ## Project Structure
 
 ```
 footy-player_impact/
 ├── src/
-│   ├── etl/                # Extract, Transform, Load
-│   │   ├── scrapers/       # Data source scrapers (FotMob, Club Elo)
-│   │   ├── transformers/   # Data cleaning & transformation
-│   │   └── loaders/        # Database loading
-│   ├── analytics/          # Metric calculations
-│   ├── api/                # Flask application
-│   │   ├── routes/         # API endpoint definitions
-│   │   ├── services/       # Business logic
-│   │   └── models/         # Data models
-│   └── utils/              # Shared utilities
-├── tests/                  # Mirrors src/ structure
-├── frontend/               # Frontend application (TBD)
-├── docker/                 # Docker configuration
-├── data/
-│   └── raw/                # Local scraper cache (gitignored)
-├── docs/                   # Additional documentation
-├── .env.example            # Environment variable template
-├── requirements.txt        # Python dependencies
-├── MASTER_PLAN.md          # Detailed project plan
-└── TODO.md                 # Development roadmap
+│   ├── etl/
+│   │   ├── scrapers/       # data fetching
+│   │   ├── transformers/   # raw -> staging (Polars)
+│   │   └── loaders/        # staging -> DuckDB
+│   ├── analytics/          # stints, RAPM, on/off, validation
+│   └── utils/              # paths, db  (implemented)
+├── scripts/                # operational entry points
+├── tests/                  # mirrors src/
+├── data/                   # gitignored: raw / staging / warehouse.duckdb
+├── dist/                   # gitignored: published dataset artefacts
+├── docs/                   # methodology, data dictionary
+├── .env.example
+├── pyproject.toml          # pinned dependencies, ruff + pytest config
+├── MASTER_PLAN.md
+└── TODO.md
 ```
-
-## API Endpoints (Planned)
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/v1/players` | Searchable player list |
-| GET | `/api/v1/players/{id}/impact` | On/off analysis + composite score (raw & Elo-adjusted) |
-| GET | `/api/v1/players/{id}/profile` | Individual player stats (Elo-adjusted) |
-| GET | `/api/v1/players/compare` | Side-by-side player comparison |
-| GET | `/api/v1/teams/{name}/players` | Team roster with impact scores |
-| GET | `/api/v1/matches/{id}/stats` | Match-level player statistics |
 
 ## Getting Started
 
-_Project is in early development. Setup instructions coming soon._
+Requires Python 3.13.
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate          # Windows;  source .venv/bin/activate on macOS/Linux
+pip install -e ".[dev]"
+
+cp .env.example .env            # then fill in the Supabase credentials
+python -m scripts.check_db      # verifies connectivity and describes the elo table
+```
+
+Checks:
+
+```bash
+ruff check .
+ruff format --check .
+pytest
+```
+
+Tests run entirely against fixtures — no database or network access required.
 
 ## Contributing
 
-This project is developed by a two-person team. See [TODO.md](TODO.md) for the current roadmap and task list.
+Two-person team. See [TODO.md](TODO.md) for the roadmap, current status, and the
+Decisions Log.
 
 ## License
 

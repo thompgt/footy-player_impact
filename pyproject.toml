@@ -1,0 +1,59 @@
+[project]
+name = "footy-player-impact"
+version = "0.1.0"
+description = "Quantifying football player impact with ridge-regularised adjusted plus-minus on stint-level xG."
+requires-python = ">=3.13"
+
+# Pinned to compatible ranges (upper-bounded at the next major) per
+# .cursor/rules/python-standards.mdc. Regenerate a lockfile with
+# `pip freeze > requirements.lock` when the environment is known-good.
+dependencies = [
+    "polars>=1.20,<2",       # transform layer: predictable types, fast joins
+    "duckdb>=1.1,<2",        # analytical warehouse (single file, no server)
+    "pyarrow>=18,<23",       # parquet I/O shared by polars and duckdb
+    "numpy>=2.1,<3",
+    "scipy>=1.14,<2",        # sparse design matrices for RAPM
+    "scikit-learn>=1.5,<2",  # Ridge + grouped cross-validation
+    "psycopg2-binary>=2.9,<3",  # Supabase/Postgres (binary: no source build)
+    "python-dotenv>=1.0,<2",    # NOT `dotenv` - that is a different, deprecated package
+    "matplotlib>=3.9,<4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9",
+    "ruff>=0.8,<1",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# E,F = pyflakes/pycodestyle; I = import sorting; B = bugbear;
+# UP = pyupgrade; ANN = type-hint enforcement; D = docstrings.
+select = ["E", "F", "I", "B", "UP", "ANN", "D"]
+ignore = [
+    "D203",  # conflicts with D211
+    "D213",  # conflicts with D212
+    "ANN401",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"  # python-standards.mdc mandates Google-style docstrings
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "ANN"]
+"__init__.py" = ["D104"]
