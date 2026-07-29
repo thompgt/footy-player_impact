@@ -1,7 +1,29 @@
+# secrets
+.env
 *.env
+!.env.example
 
-#virtual environments
-*/.venv 
+# virtual environments
+.venv/
+**/.venv/
+venv/
 
-#pycache
+# python
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# data layers - all derived from data/raw, none belong in git.
+# data/raw is the reproducibility anchor but is far too large to track;
+# it is rebuilt by the fetch layer (see rfetch/ or src/etl/scrapers/).
+data/
+dist/
+*.duckdb
+*.duckdb.wal
+*.csv
+*.parquet
+
+# notebooks
+.ipynb_checkpoints/
